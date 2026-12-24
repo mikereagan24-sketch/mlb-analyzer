@@ -3764,10 +3764,19 @@ function lockGameOdds(dateStr, gameId, label, detail, opts) {
   // feat/kalshi-fee-adjusted-lines.
   const gameForClose = q.getGameById.get(dateStr, gameId);
   if (gameForClose) {
+    // closing_quality (#525): 'verified' only when the close is a confirmed
+    // pre-start price: the row's last odds write came before first pitch, or
+    // the lock itself runs before the start (every price the row holds was
+    // written before now). A row written after first pitch, or a late lock
+    // with no write stamp, still gets its close as before, marked 'unverified'.
+    const _vsLock = _oddsWriteVsStart(dateStr, gameForClose);
+    const _quality = (_vsLock.beforeStart || (Number.isFinite(_vsLock.startMs) && Date.now() < _vsLock.startMs)) ? 'verified' : 'unverified';
     // ML filter removed 2026-08-23 -- totals were never captured.
     const mlSigs = db.prepare("SELECT * FROM bet_signals WHERE game_date=? AND game_id=? AND closing_line IS NULL").all(dateStr, gameId);
     for (const sig of mlSigs) {
       if (withhold) {
+        // No close, and none can be confirmed: 'unverified' (#525).
+        db.prepare("UPDATE bet_signals SET closing_quality='unverified' WHERE id=? AND closing_line IS NULL").run(sig.id);
         try {
           q.insertBetSignalAudit({
             signal_id: sig.id,
@@ -3785,7 +3794,7 @@ function lockGameOdds(dateStr, gameId, label, detail, opts) {
         } catch(e) { /* audit failure must not block lifecycle */ }
         continue;
       }
-      const _cw = writeClosing(db, sig, gameForClose);
+      const _cw = writeClosing(db, sig, gameForClose, _quality);
       const closingLine = _cw.closingLine;
       const clv = _cw.clv;
       try {
@@ -3873,6 +3882,21 @@ function _gameTimeUtcMs(dateStr, gameTime) {
   const noon = new Date(Date.UTC(y, mo - 1, d, 12));
   const etNoon = Date.parse(noon.toLocaleString('sv-SE', { timeZone: 'America/New_York' }).replace(' ', 'T') + 'Z');
   return Date.UTC(y, mo - 1, d, h, parseInt(m[2], 10)) + (noon.getTime() - etNoon);
+}
+
+// Was a game_log row's last odds write before first pitch? (#525)
+// odds_quality_at is stamped only by runOddsJob's price UPDATE, which never
+// runs on a locked or started game, so a write before first pitch means the
+// row holds a pre-start price. First pitch is first_pitch_utc when known,
+// else the later of scheduled_start_utc and game_time (never the earlier of
+// two disagreeing times). afterStart / beforeStart are both false when
+// either time is unknown.
+function _oddsWriteVsStart(dateStr, g) {
+  const qualMs = g && g.odds_quality_at ? Date.parse(String(g.odds_quality_at).replace(' ', 'T') + 'Z') : NaN;
+  const startMs = g && g.first_pitch_utc ? Date.parse(g.first_pitch_utc)
+    : Math.max(Date.parse((g && g.scheduled_start_utc) || '') || -Infinity, _gameTimeUtcMs(dateStr, g && g.game_time) || -Infinity);
+  const known = Number.isFinite(qualMs) && Number.isFinite(startMs);
+  return { qualMs, startMs, afterStart: known && qualMs > startMs, beforeStart: known && qualMs < startMs };
 }
 
 // The start a lock decision uses for one row. basis:
@@ -3995,11 +4019,13 @@ function runPerGameLockPass(nowMs) {
 }
 
 // One write path for both types, so the two call sites cannot drift.
-function writeClosing(db, sig, gameRow) {
+// quality: the closing_quality to record with the close ('verified' |
+// 'unverified'); NULL when there is no close to qualify.
+function writeClosing(db, sig, gameRow, quality) {
   const { closingLine, closingPrice } = closingValuesFor(sig, gameRow);
   const { clv, lineMove } = clvForSignal(sig.signal_type, sig, closingLine, closingPrice);
-  db.prepare('UPDATE bet_signals SET closing_line=?, closing_price=?, clv=? WHERE id=?')
-    .run(closingLine, closingPrice, clv, sig.id);
+  db.prepare('UPDATE bet_signals SET closing_line=?, closing_price=?, clv=?, closing_quality=? WHERE id=?')
+    .run(closingLine, closingPrice, clv, closingLine != null ? (quality || null) : null, sig.id);
   return { closingLine, closingPrice, clv, lineMove };
 }
 
@@ -4043,7 +4069,8 @@ function backfillMlClosingLines() {
   if (!rows.length) { console.log('[closing-backfill] nothing to backfill'); return 0; }
 
   const upd = db.prepare(
-    "UPDATE bet_signals SET closing_line = market_line, "
+    // closing_quality 'unverified' (#525): this close is an assumption.
+    "UPDATE bet_signals SET closing_line = market_line, closing_quality = 'unverified', "
     + "clv = CASE WHEN bet_line IS NOT NULL AND market_line IS NOT NULL THEN "
     + "  ROUND(((CASE WHEN market_line < 0 THEN ABS(market_line)*1.0/(ABS(market_line)+100) "
     + "                                    ELSE 100.0/(market_line+100) END) "
@@ -5731,10 +5758,9 @@ function processOddsArray(dateStr, oddsRaw, settings, opts) {
       // First pitch is first_pitch_utc when known, else the later of
       // scheduled_start_utc and game_time (never the earlier of two
       // disagreeing times; see the per-game lock pass).
-      const _qualMs = existing.odds_quality_at ? Date.parse(String(existing.odds_quality_at).replace(' ', 'T') + 'Z') : NaN;
-      const _fpMs = existing.first_pitch_utc ? Date.parse(existing.first_pitch_utc)
-        : Math.max(Date.parse(existing.scheduled_start_utc || '') || -Infinity, _gameTimeUtcMs(dateStr, existing.game_time) || -Infinity);
-      const _writtenAfterStart = Number.isFinite(_qualMs) && Number.isFinite(_fpMs) && _qualMs > _fpMs;
+      const _vs = _oddsWriteVsStart(dateStr, existing);
+      const _fpMs = _vs.startMs;
+      const _writtenAfterStart = _vs.afterStart;
       lockGameOdds(dateStr, o.game_id, 'started-game catch-up', 'odds-job started-game lock (stored row)',
         _writtenAfterStart ? { withholdCloses: 'the stored row\'s last odds write (' + existing.odds_quality_at
           + ' UTC) came after first pitch (' + new Date(_fpMs).toISOString() + '); no closing line set' } : null);

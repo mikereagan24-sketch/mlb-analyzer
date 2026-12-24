@@ -375,6 +375,7 @@ code{background:var(--bg2);padding:1px 5px;border-radius:3px;font-size:11px}
   <label style="font-size:11px;color:var(--text2)">From <input type="date" id="clv-from" style="width:140px"></label>
   <label style="font-size:11px;color:var(--text2)">To <input type="date" id="clv-to" style="width:140px"></label>
   <button class="btn btn-primary btn-sm" onclick="loadClvTab()">Load CLV</button>
+  <label style="font-size:11px;color:var(--text2)"><input type="checkbox" id="clv-include-unverified" onchange="loadClvTab()"> include unverified closes</label>
   <span id="clv-status" style="font-size:11px;color:var(--text2)"></span>
 </div>
 <div id="clv-content" class="card"><div class="notice">Pick a date range and click Load CLV.</div></div>
@@ -2147,7 +2148,7 @@ function logBetControlFor(sig, g) {
   // closing line has landed, so it is rendered conditionally.
   var clvBit = (sig.clv != null)
     ? ' <span style="color:' + (sig.clv >= 0 ? 'var(--green)' : '#e05') + ';font-size:10px">CLV '
-      + (sig.clv >= 0 ? '+' : '') + sig.clv + '</span>' : '';
+      + (sig.clv >= 0 ? '+' : '') + sig.clv + '</span>' + _clvQualityTag(sig.closing_quality) : '';
   return '<div class="ocl-row" id="ocl-' + id + '" style="margin:2px 0 6px 14px;font-size:11px">'
     + '<span style="color:var(--green)">✓ logged '
         + (isTot ? fmtTot(sig.bet_line) : fmt(sig.bet_line)) + '</span>'
@@ -3495,7 +3496,10 @@ async function loadClvTab(){
   status.textContent = 'Loading ' + from + ' .. ' + to + ' …';
   content.innerHTML = '<div class="notice"><span class="spinner"></span>Loading CLV…</div>';
   try {
-    const data = await adminGet('/admin/clv-stats?from=' + from + '&to=' + to);
+    // Verified closes only unless the toggle is on (#525).
+    const incEl = document.getElementById('clv-include-unverified');
+    const data = await adminGet('/admin/clv-stats?from=' + from + '&to=' + to
+      + (incEl && incEl.checked ? '&include_unverified=1' : ''));
     status.textContent = 'Loaded ' + from + ' .. ' + to;
     content.innerHTML = renderClvTab(data);
   } catch (e) {
@@ -3513,10 +3517,31 @@ function _bandCell(avg, n, band){
   return '<span style="' + color + ';font-weight:500">' + _fmtClv(avg) + 'pp</span>'
     + '<span style="color:var(--text3);font-size:10px"> (n=' + n + ', ±' + (band != null ? band.toFixed(2) : '?') + ')</span>';
 }
+// Which closes a CLV figure counts (#525). closing_quality: 'verified' = a
+// confirmed pre-start price; 'unverified' = assumed or unconfirmable;
+// unclassified = no quality recorded. Neutral styling: a statement of the
+// basis, not a warning.
+function _clvQualityLine(cq){
+  if (!cq) return '';
+  const q = cq.by_quality || {}, x = cq.excluded || {};
+  const txt = cq.include_unverified
+    ? 'Counting all closes: ' + (q.verified || 0) + ' verified, ' + (q.unverified || 0) + ' unverified, ' + (q.unclassified || 0) + ' unclassified.'
+    : 'Counting verified closes only. ' + (x.total || 0) + ' bet' + (x.total === 1 ? '' : 's') + ' with a close excluded ('
+      + (x.unverified || 0) + ' unverified, ' + (x.unclassified || 0) + ' unclassified).';
+  return '<div class="clv-quality-basis" style="font-size:11px;color:var(--text2);margin-bottom:6px">' + txt + '</div>';
+}
+// Per-bet marker for a close that is not verified. short: for narrow cells.
+function _clvQualityTag(q, short){
+  if (q === 'verified') return '';
+  const word = q === 'unverified' ? 'unverified' : 'unclassified';
+  return ' <span style="color:var(--text3);font-size:10px" title="' + word + ' close: not a confirmed pre-start price; the CLV figures leave it out unless unverified closes are included">'
+    + (short ? (q === 'unverified' ? 'unv' : 'uncl') : '(' + word + ' close)') + '</span>';
+}
 function renderClvTab(d){
   if (!d) return '<div class="notice err">empty CLV payload</div>';
   const o = d.overall || {};
   const headline = '<div style="background:var(--bg2);border-radius:var(--r-md);padding:12px 14px;margin-bottom:12px">'
+    + _clvQualityLine(d.closing_quality)
     + '<div style="font-size:11px;color:var(--text2);margin-bottom:4px">Headline CLV</div>'
     + '<div style="font-size:18px;font-weight:500;margin-bottom:2px">' + _bandCell(o.avg_clv_pp, o.n_with_clv, o.noise_band_pp) + '</div>'
     + '<div style="font-size:11px;color:var(--text3)">pct positive: ' + _fmtPct(o.pct_positive) + ' · wins/losses/pushes: ' + (o.wins||0) + '/' + (o.losses||0) + '/' + (o.pushes||0) + ' · pnl: ' + (o.pnl != null ? o.pnl.toFixed(2) : '—') + '</div>'
@@ -5385,7 +5410,7 @@ function renderSignalTracking(signals) {
         +'<button style="font-size:10px;padding:2px 5px;border:1px solid var(--border);border-radius:4px;cursor:pointer" '
         +'onclick="lockBetLine('+s.id+',this.previousElementSibling)">Lock</button>'
       +'</span>'
-      +'<span style="width:55px;text-align:right">CLV: <span class="'+clvCls+'">'+clvTxt+'</span></span>'
+      +'<span style="width:55px;text-align:right">CLV: <span class="'+clvCls+'">'+clvTxt+'</span>'+(s.clv!=null?_clvQualityTag(s.closing_quality,true):'')+'</span>'
       +'<span style="width:65px;text-align:right">cls: '+closingML+'</span>'
       +'<span style="width:50px;color:'+pnlClr(s)+';text-align:right">'+(s.is_active===0?'<span style="width:50px;text-align:right;opacity:0.6;color:'+pnlClr(s)+'">'+pnlTxt(s)+'</span>':'<span style="width:50px;text-align:right;color:'+pnlClr(s)+'">'+pnlTxt(s)+'</span>')
       +rlTrail(s)
@@ -5417,7 +5442,7 @@ function renderSignalTracking(signals) {
         +'<button style="font-size:10px;padding:2px 5px;border:1px solid var(--border);border-radius:4px;cursor:pointer" '
         +'onclick="lockBetLine('+s.id+',this.previousElementSibling)">Lock</button>'
       +'</span>'
-      +'<span style="width:55px;text-align:right">CLV: <span class="'+clvCls+'">'+clvTxt+'</span></span>'
+      +'<span style="width:55px;text-align:right">CLV: <span class="'+clvCls+'">'+clvTxt+'</span>'+(s.clv!=null?_clvQualityTag(s.closing_quality,true):'')+'</span>'
       +'<span style="width:65px;text-align:right">cls: '+closingTot+'</span>'
       +'<span style="width:50px;color:'+pnlClr(s)+';text-align:right">'+(s.is_active===0?'<span style="width:50px;text-align:right;opacity:0.6;color:'+pnlClr(s)+'">'+pnlTxt(s)+'</span>':'<span style="width:50px;text-align:right;color:'+pnlClr(s)+'">'+pnlTxt(s)+'</span>')
 
@@ -5744,6 +5769,8 @@ function renderContaminationBanner(d) {
 // captures at +2.22pp as of 2026-08-23). Both are shown, never summed
 // into a single headline.
 // See docs/one-click-bet-logging-design-2026-08-23.md.
+// Logged-bet CLV counts verified closes only unless this is on (#525).
+var _btClvIncludeUnverified = false;
 function renderLoggedClv(d, mode) {
   var host = document.getElementById('bt-logged-clv');
   if (!host) return;
@@ -5773,6 +5800,11 @@ function renderLoggedClv(d, mode) {
   var c = d.clv;
   var h = '<div class="card"><div class="card-head">Logged-bet CLV'
     + ' <span style="color:var(--text3);font-size:11px">— ML only; bet_line vs closing_line</span></div>'
+    + '<div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">'
+    + _clvQualityLine(c.closing_quality)
+    + '<label style="font-size:11px;color:var(--text2);margin-bottom:6px"><input type="checkbox" id="bt-clv-include-unverified"'
+    + (_btClvIncludeUnverified ? ' checked' : '') + ' onchange="_btClvIncludeUnverified=this.checked;loadBacktest()"> include unverified closes</label>'
+    + '</div>'
     + '<table class="tbl" style="font-size:12px"><thead><tr>'
     + '<th>segment</th><th style="text-align:right">n</th><th style="text-align:right">mean CLV</th>'
     + '<th style="text-align:right">W-L</th><th style="text-align:right">win%</th>'
@@ -5829,7 +5861,8 @@ async function loadBacktest(){
     const includeContam = !!(incEl && incEl.checked);
     const d=await api('/backtest?from='+from+'&to='+to+'&cohort='+encodeURIComponent(apiCohort)
       + '&mode=' + encodeURIComponent(btMode)
-      + (includeContam ? '&include_contaminated=1' : ''));
+      + (includeContam ? '&include_contaminated=1' : '')
+      + (_btClvIncludeUnverified ? '&include_unverified=1' : ''));
     renderContaminationBanner(d);
     renderLoggedClv(d, btMode);
     let signals = d.signals || [];

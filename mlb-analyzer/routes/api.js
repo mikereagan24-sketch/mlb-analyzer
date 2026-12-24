@@ -1797,8 +1797,10 @@ router.post('/jobs/fix-signals', requireAdminToken, (req, res) => {
     // "the line never moved" and made totals CLV structurally zero.
     // Totals are excluded so the real capture in services/jobs.js is the
     // only writer for them. ML behaviour is unchanged.
+    // closing_quality 'unverified' (#525): this close is an assumption.
     db.prepare(`UPDATE bet_signals SET
       closing_line = market_line,
+      closing_quality = 'unverified',
       clv = CASE
         WHEN signal_type='ML' AND bet_line IS NOT NULL AND market_line IS NOT NULL THEN
           ROUND(
@@ -2020,6 +2022,8 @@ router.get('/backtest', (req, res) => {
         clv = buildLoggedBetClv(signals, {
           detectSource: signals.length <= 600,
           observedIds,
+          // Verified closes only unless asked (#525), as on the CLV tab.
+          includeUnverified: req.query.include_unverified === '1' || req.query.include_unverified === 'true',
         });
       } catch (e) {
         console.warn('[backtest] logged-bet CLV block failed (non-fatal): ' + e.message);
@@ -4158,6 +4162,9 @@ router.post('/admin/refresh/baserunning', requireAdminToken, async (req, res) =>
 //   Optional: ?no_source=1 skips per-pick source detection (faster
 //   for very wide windows; default does the detection capped at 1000
 //   picks).
+//   Optional: ?include_unverified=1 counts every close. By default only
+//   closing_quality='verified' closes count (#525); the response's
+//   closing_quality block says how many bets that excluded.
 // GET /api/admin/feature-gates
 //
 // Machine-readable answer to "which features are off, and why". Every
@@ -4195,8 +4202,10 @@ router.get('/admin/clv-stats', requireAdminToken, (req, res) => {
     if (!to   || !dateRe.test(to))   return res.status(400).json({ error: 'to (YYYY-MM-DD) required' });
     if (from > to) return res.status(400).json({ error: 'from must be <= to' });
     const includeSourceDetection = !(req.query.no_source === '1' || req.query.no_source === 'true');
+    // Verified closes only unless asked (#525): ?include_unverified=1.
+    const includeUnverified = req.query.include_unverified === '1' || req.query.include_unverified === 'true';
     const { buildClvStats } = require('../services/clv-stats');
-    const out = buildClvStats({ from, to, includeSourceDetection });
+    const out = buildClvStats({ from, to, includeSourceDetection, includeUnverified });
     res.json(out);
   } catch (e) {
     console.error('[admin/clv-stats] error:', e);
@@ -6978,7 +6987,9 @@ router.post('/signals/:id/closing-line', requireAdminToken, (req, res) => {
       ? Number(req.body.closing_price) : null;
     const { clv, lineMove } = clvForSignal(sig.signal_type, sig, closing_line,
       _cp != null ? _cp : sig.closing_price);
-    db.prepare("UPDATE bet_signals SET closing_line=?, closing_price=COALESCE(?, closing_price), clv=? WHERE id=?")
+    // A close entered by hand is not classified (closing_quality NULL, #525):
+    // nothing confirms it was the last pre-start price.
+    db.prepare("UPDATE bet_signals SET closing_line=?, closing_price=COALESCE(?, closing_price), clv=?, closing_quality=NULL WHERE id=?")
       .run(closing_line, _cp, clv, id);
     res.json({success:true, id, closing_line, closing_price: _cp, clv, line_move: lineMove});
   } catch(err) { res.status(500).json({error:err.message}); }
@@ -7003,7 +7014,8 @@ router.post('/signals/closing-lines', requireAdminToken, (req, res) => {
         : null;
       const cp = (raw != null && raw !== '') ? Number(raw) : null;
       const { clv } = clvForSignal(sig.signal_type, sig, line, cp);
-      db.prepare("UPDATE bet_signals SET closing_line=?, closing_price=?, clv=? WHERE id=?")
+      // Posted values, not a confirmed pre-start row: not classified (#525).
+      db.prepare("UPDATE bet_signals SET closing_line=?, closing_price=?, clv=?, closing_quality=NULL WHERE id=?")
         .run(line, cp, clv, sig.id);
       updated++;
     }

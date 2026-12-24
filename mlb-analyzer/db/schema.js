@@ -2869,6 +2869,21 @@ const q = {
     try { db.prepare("ALTER TABLE bet_signals ADD COLUMN ml_depth_reason TEXT").run(); } catch(e) {}
     return true;
   })(),
+  // How far a closing line can be trusted (#525, 2026-10-27).
+  //   'verified'    locked from a confirmed pre-start row, re-derived from
+  //                 captures, or corrected by POST /api/admin/clv-repair
+  //   'unverified'  no surviving pre-start price: an assumed close
+  //                 (closing_line = market_line), a close the lock withheld,
+  //                 or a historical close nothing can confirm
+  //   NULL          not classified (rows from before this column, and closes
+  //                 entered by hand)
+  // The CLV tab and the logged-bet CLV block count only 'verified' unless
+  // asked to include the rest (services/clv-stats.js). Never backfilled
+  // here: historical rows are classified by the clv-repair route's fixed list.
+  _closingQualityMigration: (() => {
+    try { db.prepare("ALTER TABLE bet_signals ADD COLUMN closing_quality TEXT").run(); } catch(e) {}
+    return true;
+  })(),
   setMlCrossCheck: db.prepare(`UPDATE game_log SET ml_xcheck_status = ?, ml_xcheck_source = ? WHERE game_date = ? AND game_id = ?`),
   insertSignal: db.prepare(`
     INSERT INTO bet_signals (

@@ -213,6 +213,10 @@ app.use('/api', require('./routes/game-log-repair'));
 // diff by default). Its own router, before routes/api.js. See the header of
 // routes/totals-line-repair.js.
 app.use('/api', require('./routes/totals-line-repair'));
+// Historical closing-line correction and closing_quality classification for
+// logged bets (#525; admin token; diff by default). Its own router, before
+// routes/api.js. See the header of routes/clv-repair.js.
+app.use('/api', require('./routes/clv-repair'));
 app.use('/api', require('./routes/api'));
 // Trends results tab (display only). Its own router so the trends artifact
 // stays out of routes/api.js, which the pricing path requires. See the
