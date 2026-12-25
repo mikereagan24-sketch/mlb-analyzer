@@ -663,7 +663,14 @@ const GATES = [
              + 'resolution half-width in BOTH admitted cells, n >= 250 per cell. '
              + 'Re-run: the cell table in the note.',
     criterion_type: 'calibration', precondition: null,
-    window_end: '2026-10-31', decision: null,
+    window_end: '2026-10-31',
+    // UNRESOLVED AT WINDOW END, NOT ADOPTED (owner decision 2026-12-25).
+    // Forward window 2026-09-05..10-31 held about three weeks of regular-
+    // season games: FAV 3.5pp+ n=49, DOG 2.0-4.5 n=44 against n >= 250 per
+    // cell. Highlighting unchanged (fav 2.0 / dog 4.5, from app_settings).
+    // May be re-registered next season with a window that can reach 250.
+    decision: { date: '2026-12-25', outcome: 'unresolved_not_adopted',
+      ref: 'docs/highlight-proposals-decision-2026-12-25.md' },
     corpus_size: 452,
     // Two settings keys move together here (ui_highlight_ml_fav_min_pp and
     // ui_highlight_ml_dog_min_pp) plus a dog UPPER bound that has no key at
@@ -713,7 +720,14 @@ const GATES = [
              + 'resolution half-width in the admitted band, n >= 250 in that band. '
              + 'Re-run: the cell table in the note.',
     criterion_type: 'calibration', precondition: null,
-    window_end: '2026-10-31', decision: null,
+    window_end: '2026-10-31',
+    // UNRESOLVED AT WINDOW END, NOT ADOPTED (owner decision 2026-12-25), as
+    // the reachability caveat below predicted. Forward window
+    // 2026-09-05..10-31: UNDER 2.0-5.0 n=29 against n >= 250. Highlighting
+    // unchanged (under 7.0, overs never, from app_settings). May be
+    // re-registered next season with a window that can reach 250.
+    decision: { date: '2026-12-25', outcome: 'unresolved_not_adopted',
+      ref: 'docs/highlight-proposals-decision-2026-12-25.md' },
     corpus_size: 355,
     note: 'PROPOSAL ONLY — no behaviour change. The shipped gate remains under >= 7.0pp, '
         + 'overs never. (AMENDED 2026-09-17: no longer hardcoded in public/index.html — the page '
