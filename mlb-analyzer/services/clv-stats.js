@@ -141,13 +141,46 @@ function isGradedWithClose(r) {
   return r != null && r.closing_line != null && r.clv != null && r.outcome != null;
 }
 
+// Which closes count (#525). bet_signals.closing_quality is 'verified' (a
+// confirmed pre-start price), 'unverified' (an assumed or unconfirmable
+// close) or NULL (not classified). By default only 'verified' counts;
+// includeUnverified counts every close. Either way the split is reported,
+// so the number a filter removed is on the page, not hidden.
+function splitByClosingQuality(rows, includeUnverified) {
+  const counted = [], excluded = { unverified: 0, unclassified: 0, total: 0 };
+  for (const r of rows) {
+    if (includeUnverified || r.closing_quality === 'verified') { counted.push(r); continue; }
+    if (r.closing_quality === 'unverified') excluded.unverified++; else excluded.unclassified++;
+    excluded.total++;
+  }
+  return { counted, excluded };
+}
+function closingQualityBlock(rows, includeUnverified) {
+  const all = { verified: 0, unverified: 0, unclassified: 0 };
+  for (const r of rows) {
+    if (r.closing_quality === 'verified') all.verified++;
+    else if (r.closing_quality === 'unverified') all.unverified++;
+    else all.unclassified++;
+  }
+  const { excluded } = splitByClosingQuality(rows, includeUnverified);
+  return {
+    include_unverified: !!includeUnverified,
+    basis: includeUnverified ? 'all closes (verified, unverified and unclassified)' : 'verified closes only',
+    bets_with_close: rows.length,
+    by_quality: all,
+    excluded,
+  };
+}
+
 function buildClvStats(opts) {
   const from = opts.from;
   const to   = opts.to;
   const includeSourceDetection = opts.includeSourceDetection !== false;
+  const includeUnverified = !!opts.includeUnverified;
 
   const rows = loadRows(from, to);
-  const eligible = rows.filter(isGradedWithClose);
+  const withClose = rows.filter(isGradedWithClose);
+  const eligible = splitByClosingQuality(withClose, includeUnverified).counted;
 
   // Headline aggregate
   const overall = newAgg();
@@ -305,6 +338,7 @@ function buildClvStats(opts) {
   return {
     window: { from, to },
     description: 'CLV aggregation from bet_signals. CLV = (close_implied_prob − bet_implied_prob) × 100, in percentage points. Noise band = 100/sqrt(n_with_clv). Inside the band is not-yet-meaningful.',
+    closing_quality: closingQualityBlock(withClose, includeUnverified),
     overall: projectAgg(overall),
     by_market: {
       ml:     projectAgg(byMarket.ml),
@@ -377,10 +411,15 @@ function buildLoggedBetClv(rows, opts) {
   const bySource = {};
   const picks = [];
 
+  // Verified closes only unless o.includeUnverified (#525), as on the CLV tab.
+  const withClose = rows.filter(r => r.signal_type === 'ML' && r.clv != null && r.bet_line != null && r.closing_line != null);
+  const counted = new Set(splitByClosingQuality(withClose, o.includeUnverified).counted);
+
   for (const r of rows) {
     // CLV is ML-only by design (see routes/api.js: Total CLV is NULLed).
     if (r.signal_type !== 'ML') continue;
     if (r.clv == null || r.bet_line == null || r.closing_line == null) continue;
+    if (!counted.has(r)) continue;
     // PROVENANCE: prefer the audit tags (2026-08-23) over the old heuristic.
     // The heuristic -- closing_line === market_line means backfilled -- gets
     // two classes wrong: a re-derived close that happens to equal market_line
@@ -388,8 +427,10 @@ function buildLoggedBetClv(rows, opts) {
     // tags are authoritative: set_closing_line / rederived_closing_line /
     // observed_no_audit are OBSERVED, backfilled_closing_line is ASSUMED.
     // Falls back to the heuristic when no id map is supplied.
+    // A 'verified' close (#525) is a confirmed pre-start price, whatever its
+    // audit trail says: the clv-repair route corrects some backfilled rows.
     const provenance = o.observedIds
-      ? (o.observedIds.has(r.id) ? 'genuine_capture' : 'backfilled_from_market')
+      ? (o.observedIds.has(r.id) || r.closing_quality === 'verified' ? 'genuine_capture' : 'backfilled_from_market')
       : ((Number(r.closing_line) === Number(r.market_line))
           ? 'backfilled_from_market' : 'genuine_capture');
     const timing = timingBucket(r);
@@ -429,6 +470,7 @@ function buildLoggedBetClv(rows, opts) {
     return out;
   };
   return {
+    closing_quality: closingQualityBlock(withClose, o.includeUnverified),
     overall: roll(overall),
     by_provenance: proj(byProvenance),
     by_timing: proj(byTiming),
@@ -440,4 +482,4 @@ function buildLoggedBetClv(rows, opts) {
   };
 }
 
-module.exports = { buildClvStats, buildLoggedBetClv, calcCLV, timingBucket, detectClosingSource };
+module.exports = { buildClvStats, buildLoggedBetClv, calcCLV, timingBucket, detectClosingSource, splitByClosingQuality };

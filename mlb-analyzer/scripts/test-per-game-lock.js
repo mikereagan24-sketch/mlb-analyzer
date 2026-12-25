@@ -203,7 +203,9 @@ try {
     const gDiff = Object.keys(g1).filter(k => !Object.is(g0[k], g1[k]));
     ok('e: game_log: only odds_locked_at and market_total_at_emit changed (model, odds, lineups untouched)', JSON.stringify(gDiff.sort()) === JSON.stringify(['market_total_at_emit', 'odds_locked_at']), gDiff.join(','));
     const sDiff = Object.keys(s1r).filter(k => !Object.is(s0[k], s1r[k]));
-    ok('e: bet_signals: only closing_line and clv changed (no model or signal rerun)', JSON.stringify(sDiff.sort()) === JSON.stringify(['closing_line', 'clv']), sDiff.join(','));
+    // closing_quality (#525, 2026-10-27) is written with every close.
+    ok('e: bet_signals: only closing_line, clv and closing_quality changed (no model or signal rerun)', JSON.stringify(sDiff.sort()) === JSON.stringify(['closing_line', 'closing_quality', 'clv']), sDiff.join(','));
+    ok('e: the close is verified (the lock ran before the start)', s1r.closing_quality === 'verified', String(s1r.closing_quality));
     ok('e: no network call across the whole test', netCalls === 0, String(netCalls));
     // Wired into the scheduler: the tick lives in startCronJobs and goes through the job queue.
     const src = fs.readFileSync(path.join(R, 'services/jobs.js'), 'utf8');

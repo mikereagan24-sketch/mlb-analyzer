@@ -250,9 +250,13 @@ const sqlUtc = (ms) => new Date(ms).toISOString().slice(0, 19).replace('T', ' ')
         [sig(s2ml).closing_line, sig(s3ml).closing_line], [null, 130]);
 
       section('d. nothing else changes');
+      // closing_quality (#525, 2026-10-27) is written with every close: 'verified'
+      // from a row written before first pitch, 'unverified' when withheld.
       check('second site: bet_signals only closing columns changed (sea-tor)', [diffCols(before.s1ml, sig(s1ml)), diffCols(before.s1tot, sig(s1tot))],
-        [['closing_line', 'clv'], ['closing_line', 'closing_price', 'clv']]);
-      check('second site: withheld signals unchanged until graded (tb-det Total)', diffCols(before.s2tot, sig(s2tot)), []);
+        [['closing_line', 'closing_quality', 'clv'], ['closing_line', 'closing_price', 'closing_quality', 'clv']]);
+      check('...sea-tor closes are verified (the stored row was written before first pitch)', [sig(s1ml).closing_quality, sig(s1tot).closing_quality], ['verified', 'verified']);
+      check('second site: withheld signals get only closing_quality until graded (tb-det Total)', diffCols(before.s2tot, sig(s2tot)), ['closing_quality']);
+      check('...tb-det withheld closes are unverified, with no close', [sig(s2ml).closing_quality, sig(s2tot).closing_quality, sig(s2tot).closing_line], ['unverified', 'unverified', null]);
       // Audit +5: 2 set_closing_line (sea-tor), 2 withheld_closing_line
       // (tb-det), 1 backfilled_closing_line (the kc-min control). The rest is
       // the odds pass's own Kalshi log and snapshot, one row per game.
@@ -273,7 +277,8 @@ const sqlUtc = (ms) => new Date(ms).toISOString().slice(0, 19).replace('T', ' ')
       check('...one schedule fetch, no other network, no model call', [scheduleCalls.length - f0, netCalls.length - n0, modelCalls.length - m0], [1, 0, 0]);
       check('...rows added only to bet_signal_audit (+1) and cron_log (+1)', grew(c0, counts()), ['bet_signal_audit +1', 'cron_log +1']);
       check('...game_log: only the lock columns and the corrected start changed', diffCols(g0, row(D, G)), ['market_total_at_emit', 'odds_locked_at', 'scheduled_start_utc']);
-      check('...bet_signals: only closing_line and clv changed', diffCols(s0, sig(s)), ['closing_line', 'clv']);
+      check('...bet_signals: only closing_line, clv and closing_quality changed', diffCols(s0, sig(s)), ['closing_line', 'closing_quality', 'clv']);
+      check('...the close is verified (written before the MLB start)', sig(s).closing_quality, 'verified');
       const src = fs.readFileSync(path.join(R, 'services/jobs.js'), 'utf8');
       check('the tick\'s queued job checks starts, then runs the pass',
         /_queued\('per-game lock[\s\S]{0,200}async \(\) => \{ await refreshLockStarts\(\); return runPerGameLockPass\(\); \}/.test(src), true);
