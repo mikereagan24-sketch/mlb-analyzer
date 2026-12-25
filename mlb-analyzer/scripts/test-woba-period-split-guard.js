@@ -35,8 +35,32 @@ const R = path.join(__dirname, '..');
 
 // db/schema.js:18 -- point the schema at a scratch file so this never
 // touches data/mlb.db.
-const TMP_DB = path.join(os.tmpdir(), 'woba-guard-test-' + process.pid + '.db');
+//
+// A FRESH DIRECTORY PER RUN, removed at exit, pass or fail (#467). The file
+// used to be named by process.pid alone and was never deleted (unlinkSync
+// ran while the connection was still open, which Windows refuses).
+// Windows reuses PIDs, so a later run could open a populated leftover from
+// an earlier day. Its woba_data_snapshot then already held a row for that
+// player under the earlier date, and "exactly one snapshot row" failed.
+// Reproduced on 5 of 5 real leftovers. mkdtempSync adds a random suffix,
+// so a run can never inherit another run's database.
+const TMP_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'woba-guard-test-'));
+const TMP_DB = path.join(TMP_DIR, 'test.db');
 process.env.MLB_DB_PATH = TMP_DB;
+
+let dbHandle = null;
+// 'exit' fires on process.exit and on an uncaught throw alike, so cleanup
+// runs whether the test passed, failed or crashed. Close first: Windows will
+// not delete an open SQLite file. A failed cleanup is reported and fails the
+// run rather than being swallowed, so leftovers cannot pile up silently.
+process.on('exit', () => {
+  try { if (dbHandle && dbHandle.open) dbHandle.close(); } catch (e) { /* closing anyway */ }
+  try { fs.rmSync(TMP_DIR, { recursive: true, force: true }); } catch (e) { /* checked below */ }
+  if (fs.existsSync(TMP_DIR)) {
+    console.error('  FAIL  scratch database was not removed: ' + TMP_DIR);
+    process.exitCode = 1;
+  }
+});
 
 let failed = 0;
 function expect(name, cond, extra) {
@@ -45,6 +69,7 @@ function expect(name, cond, extra) {
 }
 
 const { db } = require(path.join(R, 'db/schema'));
+dbHandle = db;
 const { ingestWobaCSV } = require(path.join(R, 'routes/api'));
 
 const quiet = (fn) => {
@@ -211,6 +236,6 @@ expect('exactly one snapshot row for that player -- not both duplicates',
   db.prepare('SELECT COUNT(*) c FROM woba_data_snapshot WHERE data_key=? AND LOWER(player_name)=?')
     .get('pit-proj-lhb', 'sandy alcantara mia').c === 1);
 
-try { fs.unlinkSync(TMP_DB); } catch (e) { /* best effort */ }
+// Scratch directory removal: the 'exit' handler at the top.
 console.log('\n' + (failed === 0 ? 'ALL PASS' : failed + ' FAILED'));
 process.exit(failed === 0 ? 0 : 1);
